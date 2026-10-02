@@ -73,7 +73,7 @@ qmax_noslope <- left_join(pipestats, inletstats, by = c("smp_id", "ow_suffix")) 
   mutate(qmax_perfoot_2026_cfs = perfarea_ft2ft * 0.62 * sqrt(2 * 32.2 * (grate_elev - inv_elev + diam_in/24)),
          
          #Brian used 0.56 for the discharge coefficient, but asking around, I couldn't find a good reason why.
-         qmax_perfoot_vusp_cfs = perfarea_ft2ft * 0.56 * sqrt(2 * 32.2 * (vusp_grate_elev - inv_elev + diam_in/24))) |>
+         qmax_perfoot_vusp_cfs = perfarea_ft2ft * 0.56 * sqrt(2 * 32.2 * (vusp_grate_elev - inv_elev - diam_in/24))) |> #Brian flipped the minus sign here
   mutate(qmax_2026_cfs = qmax_perfoot_2026_cfs * length_ft,
          qmax_vusp_cfs = qmax_perfoot_vusp_cfs * length_ft)
 
@@ -133,13 +133,6 @@ qmax_slope <- left_join(pipestats, inletstats, by = c("smp_id", "ow_suffix")) |>
                                            inv_elev = inv_elev,
                                            diam_in = diam_in,
                                            length_ft = length_ft,
-                                           slope_pct = slope_pct),
-         slopeqmax_vusp_cfs = qmax_estimate_cfs(perfarea_ft2ft = perfarea_ft2ft,
-                                           discharge_coef = 0.56,
-                                           grate_elev = vusp_grate_elev,
-                                           inv_elev = inv_elev,
-                                           diam_in = diam_in,
-                                           length_ft = length_ft,
                                            slope_pct = slope_pct))
   
 write_csv(qmax_slope, file = "./QMax/qmax_slope.csv")
@@ -148,10 +141,7 @@ write_csv(qmax_slope, file = "./QMax/qmax_slope.csv")
 val <- left_join(qmax_slope, qmax_noslope) |>
   mutate(slopecheck_2026 = ifelse(slope_pct != 0, 
                                   !isTRUE(all.equal(slopeqmax_2026_cfs, qmax_2026_cfs)), #Check that sloped pipes have different results
-                                  isTRUE(all.equal(slopeqmax_2026_cfs, qmax_2026_cfs))), #
-         slopecheck_vusp = ifelse(slope_pct != 0, 
-                                  !isTRUE(all.equal(slopeqmax_vusp_cfs, qmax_vusp_cfs)),
-                                  isTRUE(all.equal(slopeqmax_vusp_cfs, qmax_vusp_cfs))))
+                                  isTRUE(all.equal(slopeqmax_2026_cfs, qmax_2026_cfs))))
 
 #They do!
 #Coalesce the values
@@ -160,3 +150,20 @@ qmax_final <- left_join(qmax_slope, qmax_noslope) |>
          slope_vuspdiff_cfs = slopeqmax_2026_cfs - qmax_vusp_cfs)
 
 write_csv(qmax_final, file = "./QMax/qmax_final.csv")
+
+#Tidier version for Jo
+qmax_clean <- select(qmax_final, 
+                     -perforation_style,
+                     -perfarea_in2ft,
+                     -perfarea_ft2ft,
+                     -corrugations_per_ft,
+                     -perforations_per_corrugation,
+                     -perfarea_ft2perf,
+                     -qmax_perfoot_2026_cfs,
+                     -qmax_perfoot_vusp_cfs)
+
+#Remove slope qmax for unsloped systems to avoid confusion
+qmax_trimmed <- mutate(qmax_clean, slopeqmax_2026_cfs = ifelse(slope_pct == 0, NA, slopeqmax_2026_cfs),
+                       slope_vuspdiff_cfs = ifelse(slope_pct == 0, NA, slope_vuspdiff_cfs))
+
+write_csv(qmax_trimmed, file = "./QMax/qmax_trimmed.csv")
