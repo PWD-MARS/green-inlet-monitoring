@@ -34,13 +34,16 @@ cw_con <- DBI::dbConnect(odbc::odbc(),
 smp_ids <- c('1-1-1', '1-3-1', '171-1-1', '171-2-1', 
              '179-5-1', '439-1-1', '488-5-1', '1006-1-1')
 
-pjquery <- paste0("select wo.WORKORDERID, DESCRIPTION, LOCATION, ACTUALSTARTDATE, ACTUALFINISHDATE,
+smp_ids_collapsed <- paste0("('", paste(smp_ids, collapse = "', '"), "')")
+
+pjquery <- paste0("select wo.WORKORDERID, DESCRIPTION, LOCATION, WOADDRESS, ACTUALSTARTDATE, ACTUALFINISHDATE,
                    CANCEL, APPLYTOENTITY, ASSETGROUP, TEXT1, woc.COMMENTS, woc.SEQID from azteca.workorder wo 
                    left join azteca.wocomment woc on wo.WORKORDERID = woc.WORKORDERID
                    where assetgroup = 'Green' and
                    description = 'SUB-SURFACE MAINTENANCE' and
                    applytoentity = 'GSWIINSPECTIONRUNS' and
-                   location in ('", paste(smp_ids, collapse = "','"), "') and
+                   ((location in ", smp_ids_collapsed, ")
+                    or (wo.woaddress in ", smp_ids_collapsed, ")) and
                    cancel = 'N' and 
                    actualfinishdate is not null") 
 
@@ -52,15 +55,27 @@ comments <- pjwo |>
   mutate(COMMENTS = str_replace(COMMENTS, pattern = ",", replacement = " ; ")) |>
   summarize(COMMENTS_all = paste(COMMENTS, collapse = ";"))
 
+customfieldnames_collapsed <- paste("('", paste(customfieldnames, collapse = "', '"), "')")
+
+customfieldquery <- paste0("select WORKORDERID, CUSTFIELDID, CUSTFIELDNAME, CUSTFIELDVALUE
+                           from azteca.wocustfield 
+                           where workorderid in (", paste(pjwo$WORKORDERID, collapse = ","), ")
+                           and custfieldid in (2035, 2287, 2032, 2037)")
+customfields <- dbGetQuery(cw_con, customfieldquery)
+customfields$CUSTFIELDNAME[customfields$CUSTFIELDID == 2032] <- "WO SUBTYPE" 
+customfields <- select(customfields, -CUSTFIELDID) |>
+  pivot_wider(names_from = "CUSTFIELDNAME", values_from = "CUSTFIELDVALUE", values_fill = "")
+
 pjwo_withcomments <- select(pjwo, -COMMENTS, -SEQID) |>
   unique() |>
   left_join(comments)
 
 entities <- dbGetQuery(cw_con, paste0("select WORKORDERID, ENTITYUID, ENTITYTYPE from azteca.workorderentity where
                        WORKORDERID in (", paste(pjwo_withcomments$WORKORDERID, collapse = ","), ") and
-                       ENTITYUID like '%-20-%'"))
+                       ENTITYUID like '%-20-05'"))
 
-pjwo_complete <- left_join(pjwo_withcomments, entities, by = "WORKORDERID")|>
+pjwo_complete <- left_join(pjwo_withcomments, entities, by = "WORKORDERID")|> 
+  left_join(customfields) |>
   filter(!is.na(ENTITYUID))
 
 old_dates <- read_csv(folderpath <- "//pwdoows/OOWS/Watershed Sciences/GSI Monitoring/06 Special Projects/40 Green Inlet Monitoring/MARS Analysis/graph_dates.csv"
