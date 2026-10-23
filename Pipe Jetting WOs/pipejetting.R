@@ -55,8 +55,6 @@ comments <- pjwo |>
   mutate(COMMENTS = str_replace(COMMENTS, pattern = ",", replacement = " ; ")) |>
   summarize(COMMENTS_all = paste(COMMENTS, collapse = ";"))
 
-customfieldnames_collapsed <- paste("('", paste(customfieldnames, collapse = "', '"), "')")
-
 customfieldquery <- paste0("select WORKORDERID, CUSTFIELDID, CUSTFIELDNAME, CUSTFIELDVALUE
                            from azteca.wocustfield 
                            where workorderid in (", paste(pjwo$WORKORDERID, collapse = ","), ")
@@ -99,7 +97,7 @@ pjnew <- filter(pjwo_complete, ACTUALFINISHDATE >= ymd('2024-01-01'))
 
 vusporphans <- filter(oldwos, !(WORKORDERID %in% pjwo_complete$WORKORDERID))
 
-missedwoquery <- paste0("select wo.WORKORDERID, DESCRIPTION, LOCATION, ACTUALSTARTDATE, ACTUALFINISHDATE,
+missedwoquery <- paste0("select wo.WORKORDERID, DESCRIPTION, LOCATION, WOADDRESS, ACTUALSTARTDATE, ACTUALFINISHDATE,
                    CANCEL, APPLYTOENTITY, ASSETGROUP, TEXT1, woc.COMMENTS, woc.SEQID from azteca.workorder wo 
                    left join azteca.wocomment woc on wo.WORKORDERID = woc.WORKORDERID where
                    wo.workorderid in ('", paste(vusporphans$WORKORDERID, collapse = "','"), "')") 
@@ -114,18 +112,28 @@ missedwos_withcomments <- select(missedwos, -COMMENTS, -SEQID) |>
   unique() |>
   left_join(comments)
 
+customfieldquery_missed <- paste0("select WORKORDERID, CUSTFIELDID, CUSTFIELDNAME, CUSTFIELDVALUE
+                           from azteca.wocustfield 
+                           where workorderid in (", paste(missedwos$WORKORDERID, collapse = ","), ")
+                           and custfieldid in (2035, 2287, 2032, 2037)")
+customfields_missed <- dbGetQuery(cw_con, customfieldquery_missed)
+customfields_missed$CUSTFIELDNAME[customfields_missed$CUSTFIELDID == 2032] <- "WO SUBTYPE" 
+customfields_missed <- select(customfields_missed, -CUSTFIELDID) |>
+  pivot_wider(names_from = "CUSTFIELDNAME", values_from = "CUSTFIELDVALUE", values_fill = "")
+
 missedentities <- dbGetQuery(cw_con, paste0("select WORKORDERID, ENTITYUID, ENTITYTYPE from azteca.workorderentity where
                        WORKORDERID in (", paste(missedwos_withcomments$WORKORDERID, collapse = ","), ")"))
 
 missedwos_complete <- left_join(missedwos_withcomments, missedentities, by = "WORKORDERID")|>
-  filter(!is.na(ENTITYUID))
+  filter(!is.na(ENTITYUID)) |>
+  left_join(customfields_missed)
 
 missedwos_withreasons <- mutate(missedwos_complete, 
   MISSEDGUESS = paste0(ifelse(CANCEL != 'N', "WO Cancelled! ", ""),
-                    ifelse(!(LOCATION %in% smp_ids), "Location is not an SMP ID! ", ""),
+                    ifelse(!(LOCATION %in% smp_ids | WOADDRESS %in% smp_ids), "Location and WOADDRESS are an SMP ID! ", ""),
                     ifelse(DESCRIPTION != "SUB-SURFACE MAINTENANCE", "DESCRIPTION is not 'SUB-SURFACE MAINTENANCE'! ", ""),
                     ifelse(APPLYTOENTITY != "GSWIINSPECTIONRUNS", "Asset is not an inspection run! ", ""),
-                    ifelse(str_detect(ENTITYUID, "\\.*-20-\\.*", negate = TRUE), "Asset is not a -20- distribution pipe! ", ""))) |>
+                    ifelse(str_detect(ENTITYUID, "\\.*-20-05", negate = TRUE), "Asset is not a -20-05 distribution pipe! ", ""))) |>
   mutate(MISSEDWHY = ifelse(MISSEDGUESS == "", "IDK lol", MISSEDGUESS)) |>
   select(-MISSEDGUESS)
 
