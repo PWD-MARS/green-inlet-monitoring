@@ -80,21 +80,16 @@ ssm <- dbGetQuery(marsDBCon, ssmquery)
 
 ## 1.3 Overtopping elevations----
 # VUSP variable d_g
-# Deployment depth for the sensor, e.g. distance from grate to sensor tip
-#########################Bug identified#######################################
- # Deployment depth variable is Well depth - installation height (aka correction factor from QA sheet)
- # But the water level time series for these sensors already includes the correction factor added to it
- # So the correction factor is double counted in this code
-otquery <- paste0("select ow_uid, start_dtime, end_dtime, deployment_depth_ft
+# Deployment depth for the sensor, e.g. distance to overflow point
+otquery <- paste0("select ow_uid, start_dtime, end_dtime, well_depth_ft
             from fieldwork.viw_ow_plus_measurements 
             where ow_uid in (", paste(inlets$ow_uid, collapse = ", "), ')')
-##############################################################################
 
-# To fix this, either:
-  #Use uncorrected water level series
-  #Use well depth as overflow point
-#######Note
-  #New data structure 
+#Note: Using well depth for now. VUSP diagram shows d_g = deployment depth,
+  # but corrected water level time series adds installation height correction factor
+  # so well depth (deployment depth + installation height) will be used instead
+# Eventually, spreadsheet will exist where surveyed OT depths will be pulled directly
+  # But that does not yet exist. Amend code when it does
 otdepths <- dbGetQuery(marsDBCon, otquery)
 
 ## 1.5 Unified calculation table
