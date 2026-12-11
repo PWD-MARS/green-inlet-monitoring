@@ -22,17 +22,17 @@ marsDBCon <- tryCatch({
     timezone = NULL)},
   error = function(e){e})
 
-#Connect to the MARS database
-sandboxCon <- tryCatch({
-  dbPool(
-    drv = RPostgres::Postgres(),
-    host = "PWDMARSDBS1",
-    port = 5434,
-    dbname = "cwl_sandbox_april2026",
-    user= Sys.getenv("admin_uid"),
-    password = Sys.getenv("admin_pwd"),
-    timezone = NULL)},
-  error = function(e){e})
+# #Connect to the MARS database
+# sandboxCon <- tryCatch({
+#   dbPool(
+#     drv = RPostgres::Postgres(),
+#     host = "PWDMARSDBS1",
+#     port = 5434,
+#     dbname = "cwl_sandbox_april2026",
+#     user= Sys.getenv("admin_uid"),
+#     password = Sys.getenv("admin_pwd"),
+#     timezone = NULL)},
+#   error = function(e){e})
 
 # 1: Site metric gathering ----
 # VUSP variables cited refer to the Head Differential graphic on page 11 
@@ -81,10 +81,20 @@ ssm <- dbGetQuery(marsDBCon, ssmquery)
 ## 1.3 Overtopping elevations----
 # VUSP variable d_g
 # Deployment depth for the sensor, e.g. distance from grate to sensor tip
+#########################Bug identified#######################################
+ # Deployment depth variable is Well depth - installation height (aka correction factor from QA sheet)
+ # But the water level time series for these sensors already includes the correction factor added to it
+ # So the correction factor is double counted in this code
 otquery <- paste0("select ow_uid, start_dtime, end_dtime, deployment_depth_ft
             from fieldwork.viw_ow_plus_measurements 
             where ow_uid in (", paste(inlets$ow_uid, collapse = ", "), ')')
+##############################################################################
 
+# To fix this, either:
+  #Use uncorrected water level series
+  #Use well depth as overflow point
+#######Note
+  #New data structure 
 otdepths <- dbGetQuery(marsDBCon, otquery)
 
 ## 1.5 Unified calculation table
@@ -134,15 +144,15 @@ for(i in 1:nrow(calctable)){
   
   ## 2.1 Pull the time series data ----
   # Level data prod
-  levelquery <- paste0("select * from data.tbl_ow_leveldata_raw 
-      where ow_uid = ",  calctable$ow_uid[i], 
-                       " and dtime >= '", calctable$start[i], "'",
-                       " and dtime <= '", calctable$end[i], "'")
+  levelquery <- paste0("select ow_uid, dt as dtime, wlvl as level_ft 
+    from data.tbl_cwlvl where ow_uid = ",  calctable$ow_uid[i], 
+                       " and dt >= '", calctable$start[i], "'",
+                       " and dt <= '", calctable$end[i], "'")
   print(levelquery)
   sitelevel <- dbGetQuery(marsDBCon, levelquery)
   
-  # Level data sandbox
-  sitelevel_sandbox <- dbGetQuery(sandboxCon, levelquery)
+  # # Level data sandbox
+  # sitelevel_sandbox <- dbGetQuery(sandboxCon, levelquery)
   
   # Rain gage data 
   rainquery <- paste0("select * from data.tbl_gage_rain 
@@ -167,7 +177,7 @@ for(i in 1:nrow(calctable)){
     
     #Drop monitoring data in the exclusion zone
     sitelevel <- filter(sitelevel, !(dtime %within% exclude))
-    sitelevel_sandbox <- filter(sitelevel_sandbox, !(dtime %within% exclude))
+    # sitelevel_sandbox <- filter(sitelevel_sandbox, !(dtime %within% exclude))
     
     #Drop rain in the exclusion zone
     siterain <- filter(siterain, !(dtime %within% exclude))
@@ -204,11 +214,11 @@ for(i in 1:nrow(calctable)){
                          dtime <= endtime) %>%
       arrange(dtime)
     
-    #Filter sandbox level data to range of interest
-    eventlevel_sandbox <- filter(sitelevel_sandbox, 
-                         dtime >= event$eventdatastart,
-                         dtime <= endtime) %>%
-      arrange(dtime)
+    # #Filter sandbox level data to range of interest
+    # eventlevel_sandbox <- filter(sitelevel_sandbox, 
+    #                      dtime >= event$eventdatastart,
+    #                      dtime <= endtime) %>%
+    #   arrange(dtime)
     
     #Likewise with rain data
     #Rain data always ends at the end of the rain event
@@ -218,26 +228,27 @@ for(i in 1:nrow(calctable)){
       arrange(dtime)
     
     #If the event has no data for this event, skip it
-    if(nrow(eventlevel) == 0 | nrow(eventlevel_sandbox) == 0){
+    if(nrow(eventlevel) == 0){ # | nrow(eventlevel_sandbox) == 0){
       
       #Compose error message if level data doesn't exist on prod and/or sandbox
         #Note: Level data should never exist on one but not the other. If that
         # happens, check this!!!
-      message <- paste("No level data on",
-                       ifelse(nrow(eventlevel) == 0, "Prod", ""),
-                       ifelse(nrow(eventlevel) == 0 && 
-                                nrow(eventlevel_sandbox) == 0,
-                              "and", ""),
-                       ifelse(nrow(eventlevel_sandbox) == 0, "Sandbox", ""))
+      # message <- paste("No level data on",
+      #                  ifelse(nrow(eventlevel) == 0, "Prod", ""),
+      #                  ifelse(nrow(eventlevel) == 0 && 
+      #                           nrow(eventlevel_sandbox) == 0,
+      #                         "and", ""),
+      #                  ifelse(nrow(eventlevel_sandbox) == 0, "Sandbox", ""))
+      message <- "No level data on prod"
       
       print(message)
       
       result <- mutate(event, 
                        ow_uid = calctable$ow_uid[i], #Tag result with well ID
                        ot_prod = NA,
-                       ot_sandbox = NA,
+                       #ot_sandbox = NA,
                        steps_prod = NA,
-                       steps_sandbox = NA,
+                       #steps_sandbox = NA,
                        note = message)
       
       siteresults <- rbind(siteresults, result)
@@ -248,16 +259,16 @@ for(i in 1:nrow(calctable)){
     ## 2.3.2 OT Calculation ----
     #If the peak water level during this period is >= d_g_ft, we have an OT
     otrange <- eventlevel$level_ft >= calctable$d_g_ft[i]
-    otrange_sandbox <- eventlevel_sandbox$level_ft >= calctable$d_g_ft[i]
+    # otrange_sandbox <- eventlevel_sandbox$level_ft >= calctable$d_g_ft[i]
     
     
     #Compose result
     result <- mutate(event, 
                      ow_uid = calctable$ow_uid[i], #Tag result with well ID
                      ot_prod = any(otrange),
-                     ot_sandbox = any(otrange_sandbox),
+                     # ot_sandbox = any(otrange_sandbox),
                      steps_prod = sum(otrange, na.rm = TRUE),
-                     steps_sandbox = sum(otrange_sandbox, na.rm = TRUE),
+                     # steps_sandbox = sum(otrange_sandbox, na.rm = TRUE),
                      note = NA)
     
     siteresults <- rbind(siteresults, result)
@@ -308,35 +319,35 @@ for(i in 1:nrow(calctable)){
   otresults <- rbind(otresults, siteresults)
 }
   
-#Make a good-looking table for the meeting
-  pretty <- filter(otresults, !is.na(ot_prod)) %>%
-    group_by(ow_uid) %>%
-    summarize(
-      `Mean Event Size (in)` = round(mean(eventdepth_in), 2),
-      `Storm Events (Prod)` = sum(!is.na(ot_prod)),
-      `Storm Events (SB)` = sum(!is.na(ot_sandbox)),
-      `OT Events (Prod)` = sum(ot_prod, na.rm = TRUE),
-      `OT Events (SB)` = sum(ot_sandbox, na.rm = TRUE),
-      `Percent OT (Prod)` = round(sum(ot_prod, na.rm = TRUE)/
-                                    sum(!is.na(ot_prod)) * 100, 1),
-      `Percent OT (SB)` = round(sum(ot_sandbox, na.rm = TRUE)/
-                                  sum(!is.na(ot_sandbox)) * 100, 1)
-    ) %>% 
-    left_join(inlets) %>%
-    select(-gage_uid) %>%
-    select(9, 10, 2, 3, 4, 5, 6, 7, 8)
-
-  stormdata <- filter(otresults, !is.na(ot_prod)) %>%
-    summarize(`First Storm` = min(eventdatastart),
-              `Last Storm` = max(eventdatastart),
-              `Smallest Storm (in)` = min(eventdepth_in),
-              `Largest Storm (in)` = max(eventdepth_in))
-  
-  mismatch <-filter(otresults, !is.na(ot_prod)) %>%
-    transmute(gage_event_uid, ow_uid,
-              flip = ot_prod != ot_sandbox,
-              durationchange = steps_prod != steps_sandbox) 
-  
+# #Make a good-looking table for the meeting
+#   pretty <- filter(otresults, !is.na(ot_prod)) %>%
+#     group_by(ow_uid) %>%
+#     summarize(
+#       `Mean Event Size (in)` = round(mean(eventdepth_in), 2),
+#       `Storm Events (Prod)` = sum(!is.na(ot_prod)),
+#       # `Storm Events (SB)` = sum(!is.na(ot_sandbox)),
+#       `OT Events (Prod)` = sum(ot_prod, na.rm = TRUE),
+#       # `OT Events (SB)` = sum(ot_sandbox, na.rm = TRUE),
+#       `Percent OT (Prod)` = round(sum(ot_prod, na.rm = TRUE)/
+#                                     sum(!is.na(ot_prod)) * 100, 1)#,
+#       # `Percent OT (SB)` = round(sum(ot_sandbox, na.rm = TRUE)/
+#       #                             sum(!is.na(ot_sandbox)) * 100, 1)
+#     ) %>% 
+#     left_join(inlets) %>%
+#     select(-gage_uid) %>%
+#     # select(9, 10, 2, 3, 4, 5, 6, 7, 8)
+# 
+#   stormdata <- filter(otresults, !is.na(ot_prod)) %>%
+#     summarize(`First Storm` = min(eventdatastart),
+#               `Last Storm` = max(eventdatastart),
+#               `Smallest Storm (in)` = min(eventdepth_in),
+#               `Largest Storm (in)` = max(eventdepth_in))
+#   
+#   mismatch <-filter(otresults, !is.na(ot_prod)) %>%
+#     transmute(gage_event_uid, ow_uid,
+#               flip = ot_prod != ot_sandbox,
+#               durationchange = steps_prod != steps_sandbox) 
+#   
                            
 
 # 3: Save the OT calculations ----
